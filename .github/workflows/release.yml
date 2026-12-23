@@ -1,0 +1,40 @@
+name: release
+# Push a tag vX.Y.Z (after device verification) -> GitHub release with the .user.js and the
+# Violentmonkey zip attached. The tag must match @version, point at a commit on main and pass the full suite.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main"; exit 1; }
+      - name: Check tag matches @version
+        run: |
+          v=$(sed -n 's|^// @version *||p' src/youtube-audio-only-orion.user.js | head -1)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != @version $v"; exit 1; }
+      - name: Build zip
+        run: scripts/build-zip.sh
+      - name: Release notes from CHANGELOG
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          awk -v h="## $v" '$0==h{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md has no section for $v"; exit 1; }
+          if grep -q '^Unreleased' notes.md; then echo "CHANGELOG.md still marks $v as unreleased"; exit 1; fi
+          sed -i "s|](docs/|](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/|g" notes.md
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" src/youtube-audio-only-orion.user.js "dist/ytao-orion-${GITHUB_REF_NAME}-violentmonkey.zip" --title "$GITHUB_REF_NAME" --notes-file notes.md
